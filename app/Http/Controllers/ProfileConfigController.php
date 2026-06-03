@@ -6,7 +6,6 @@ use App\Models\Food;
 use App\Models\UserAllergy;
 use App\Models\UserDislikedFood;
 use App\Services\LlmService;
-use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -19,9 +18,9 @@ class ProfileConfigController extends Controller
     public function __construct(protected LlmService $llm) {}
 
     /**
-     * Get the user's profile configuration.
+     * Get the user's profile configuration view or JSON response.
      */
-    public function index(Request $request): JsonResponse
+    public function index(Request $request)
     {
         $user = $request->user();
 
@@ -39,32 +38,36 @@ class ProfileConfigController extends Controller
             ->values()
             ->toArray();
 
-        return response()->json([
-            'allergies' => $allergies,
-            'disliked_foods' => $dislikedFoods,
-            'regular_supplements' => $user->regular_supplements ?? [],
-            'weight_kg' => $user->weight_kg ? (float) $user->weight_kg : null,
-            'height_cm' => $user->height_cm ? (float) $user->height_cm : null,
-            'age' => $user->age ? (int) $user->age : null,
-            'gender' => $user->gender,
-            'target' => $user->target,
-            'daily_calorie_target' => $user->daily_calorie_target ? (int) $user->daily_calorie_target : null,
-            'protein_target' => $user->protein_target ? (int) $user->protein_target : null,
-            'carbs_target' => $user->carbs_target ? (int) $user->carbs_target : null,
-            'fats_target' => $user->fats_target ? (int) $user->fats_target : null,
-            'training_days' => $user->training_days ?? [],
-            'preferred_training_time' => $user->preferred_training_time,
-            'sleep_time' => $user->sleep_time,
-            'wake_time' => $user->wake_time,
-        ]);
+        if ($request->expectsJson()) {
+            return response()->json([
+                'allergies' => $allergies,
+                'disliked_foods' => $dislikedFoods,
+                'regular_supplements' => $user->regular_supplements ?? [],
+                'weight_kg' => $user->weight_kg ? (float) $user->weight_kg : null,
+                'height_cm' => $user->height_cm ? (float) $user->height_cm : null,
+                'age' => $user->age ? (int) $user->age : null,
+                'gender' => $user->gender,
+                'target' => $user->target,
+                'daily_calorie_target' => $user->daily_calorie_target ? (int) $user->daily_calorie_target : null,
+                'protein_target' => $user->protein_target ? (int) $user->protein_target : null,
+                'carbs_target' => $user->carbs_target ? (int) $user->carbs_target : null,
+                'fats_target' => $user->fats_target ? (int) $user->fats_target : null,
+                'training_days' => $user->training_days ?? [],
+                'preferred_training_time' => $user->preferred_training_time,
+                'sleep_time' => $user->sleep_time,
+                'wake_time' => $user->wake_time,
+            ]);
+        }
+
+        return view('profile.config', compact('user', 'allergies', 'dislikedFoods'));
     }
 
     /**
      * Update the user's profile configuration.
      */
-    public function update(Request $request): JsonResponse
+    public function update(Request $request)
     {
-        $validator = Validator::make($request->all(), [
+        $rules = [
             'allergies' => ['nullable', 'array'],
             'allergies.*' => ['required', 'string', 'max:255'],
             'disliked_foods' => ['nullable', 'array'],
@@ -72,7 +75,7 @@ class ProfileConfigController extends Controller
             'regular_supplements' => ['nullable', 'array'],
             'regular_supplements.*' => ['required', 'string', 'max:255'],
 
-            // New profile fields
+            // Profile fields
             'weight_kg' => ['nullable', 'numeric', 'min:1', 'max:500'],
             'height_cm' => ['nullable', 'numeric', 'min:1', 'max:300'],
             'age' => ['nullable', 'integer', 'min:1', 'max:120'],
@@ -87,13 +90,19 @@ class ProfileConfigController extends Controller
             'preferred_training_time' => ['nullable', 'string', 'regex:/^\d{2}:\d{2}$/'],
             'sleep_time' => ['nullable', 'string', 'regex:/^\d{2}:\d{2}$/'],
             'wake_time' => ['nullable', 'string', 'regex:/^\d{2}:\d{2}$/'],
-        ]);
+        ];
 
-        if ($validator->fails()) {
-            return response()->json([
-                'message' => 'Error de validación',
-                'errors' => $validator->errors(),
-            ], 422);
+        if ($request->expectsJson()) {
+            $validator = Validator::make($request->all(), $rules);
+
+            if ($validator->fails()) {
+                return response()->json([
+                    'message' => 'Error de validación',
+                    'errors' => $validator->errors(),
+                ], 422);
+            }
+        } else {
+            $request->validate($rules);
         }
 
         $trainingDays = $request->input('training_days');
@@ -103,26 +112,38 @@ class ProfileConfigController extends Controller
 
             if ($isAssociative) {
                 foreach ($trainingDays as $day => $time) {
-                    if (! in_array($day, $validDays)) {
-                        return response()->json([
-                            'message' => 'Error de validación',
-                            'errors' => ['training_days' => ["El día '{$day}' no es un día de la semana válido."]],
-                        ], 422);
+                    if (! in_array(strtolower($day), $validDays)) {
+                        if ($request->expectsJson()) {
+                            return response()->json([
+                                'message' => 'Error de validación',
+                                'errors' => ['training_days' => ["El día '{$day}' no es un día de la semana válido."]],
+                            ], 422);
+                        }
+
+                        return back()->withErrors(['training_days' => "El día '{$day}' no es un día de la semana válido."])->withInput();
                     }
                     if (! preg_match('/^\d{2}:\d{2}$/', $time)) {
-                        return response()->json([
-                            'message' => 'Error de validación',
-                            'errors' => ['training_days' => ["La hora '{$time}' para el día '{$day}' debe estar en formato HH:MM."]],
-                        ], 422);
+                        if ($request->expectsJson()) {
+                            return response()->json([
+                                'message' => 'Error de validación',
+                                'errors' => ['training_days' => ["La hora '{$time}' para el día '{$day}' debe estar en formato HH:MM."]],
+                            ], 422);
+                        }
+
+                        return back()->withErrors(['training_days' => "La hora '{$time}' para el día '{$day}' debe estar en formato HH:MM."])->withInput();
                     }
                 }
             } else {
                 foreach ($trainingDays as $day) {
-                    if (! in_array($day, $validDays)) {
-                        return response()->json([
-                            'message' => 'Error de validación',
-                            'errors' => ['training_days' => ["El día '{$day}' no es un día de la semana válido."]],
-                        ], 422);
+                    if (! in_array(strtolower($day), $validDays)) {
+                        if ($request->expectsJson()) {
+                            return response()->json([
+                                'message' => 'Error de validación',
+                                'errors' => ['training_days' => ["El día '{$day}' no es un día de la semana válido."]],
+                            ], 422);
+                        }
+
+                        return back()->withErrors(['training_days' => ["El día '{$day}' no es un día de la semana válido."]])->withInput();
                     }
                 }
             }
@@ -138,12 +159,18 @@ class ProfileConfigController extends Controller
 
         if ($calculateMacrosWithIa) {
             if (empty($weight) || empty($height) || empty($age) || empty($target)) {
-                return response()->json([
-                    'message' => 'Error de validación',
-                    'errors' => [
-                        'calculate_macros_with_ia' => ['Para calcular los macros automáticamente, debes proporcionar peso_kg, altura_cm, edad (age) y objetivo (target) en tu perfil.'],
-                    ],
-                ], 422);
+                if ($request->expectsJson()) {
+                    return response()->json([
+                        'message' => 'Error de validación',
+                        'errors' => [
+                            'calculate_macros_with_ia' => ['Para calcular los macros automáticamente, debes proporcionar peso_kg, altura_cm, edad (age) y objetivo (target) en tu perfil.'],
+                        ],
+                    ], 422);
+                }
+
+                return back()->withErrors([
+                    'calculate_macros_with_ia' => 'Para calcular los macros automáticamente, debes proporcionar peso, altura, edad y objetivo en tu perfil.',
+                ])->withInput();
             }
         }
 
@@ -224,7 +251,7 @@ class ProfileConfigController extends Controller
 - Peso: {$weight} kg
 - Altura: {$height} cm
 - Edad: {$age} años
-- Sexo/Género: " . ($user->gender === 'female' ? 'mujer/femenino' : 'hombre/masculino') . "
+- Sexo/Género: ".($user->gender === 'female' ? 'mujer/femenino' : 'hombre/masculino')."
 - Objetivo: {$target} ('muscle_gain' = ganar masa muscular/volumen, 'fat_loss' = perder grasa/definición, 'maintenance' = mantener peso/mantenimiento)
 
 Calcula sus objetivos diarios de calorías, proteína, carbohidratos y grasa, considerando pautas de nutrición deportiva de alta calidad (ej. proteína entre 1.8g y 2.2g por kg, grasa entre 0.8g y 1.2g por kg, calorías con superávit o déficit moderado según corresponda, y carbohidratos para completar el resto).";
@@ -299,71 +326,67 @@ Calcula sus objetivos diarios de calorías, proteína, carbohidratos y grasa, co
             $user->save();
 
             // 5. Sync to legacy UserProfile model for downstream compatibility
-            if ($request->hasAny(['weight_kg', 'height_cm', 'target', 'daily_calorie_target', 'protein_target', 'fats_target', 'sleep_time', 'wake_time']) || $calculateMacrosWithIa) {
-                $profile = $user->profile()->firstOrCreate([], [
-                    'peso_kg' => 70.0,
-                    'altura_cm' => 170.0,
-                    'objetivo' => 'mantenimiento',
-                    'calorias_objetivo' => 2000,
-                    'proteina_objetivo_g' => 140,
-                    'grasas_objetivo_g' => 60,
-                    'hora_dormir' => '23:00',
-                    'hora_levantarse' => '07:00',
-                ]);
+            $profile = $user->profile()->firstOrCreate([], [
+                'peso_kg' => 70.0,
+                'altura_cm' => 170.0,
+                'objetivo' => 'mantenimiento',
+                'calorias_objetivo' => 2000,
+                'proteina_objetivo_g' => 140,
+                'grasas_objetivo_g' => 60,
+                'hora_dormir' => '23:00',
+                'hora_levantarse' => '07:00',
+            ]);
 
-                $profileObjetivo = 'mantenimiento';
-                $resolvedTarget = $request->input('target', $user->target);
-                if ($resolvedTarget === 'muscle_gain') {
-                    $profileObjetivo = 'musculatura';
-                } elseif ($resolvedTarget === 'fat_loss') {
-                    $profileObjetivo = 'fat_loss';
-                } elseif ($resolvedTarget === 'maintenance') {
-                    $profileObjetivo = 'mantenimiento';
-                } else {
-                    $profileObjetivo = $profile->objetivo;
-                }
-
-                $profile->update([
-                    'peso_kg' => $user->weight_kg ?? $profile->peso_kg,
-                    'altura_cm' => $user->height_cm ?? $profile->altura_cm,
-                    'objetivo' => $profileObjetivo,
-                    'calorias_objetivo' => $user->daily_calorie_target ?? $profile->calorias_objetivo,
-                    'proteina_objetivo_g' => $user->protein_target ?? $profile->proteina_objetivo_g,
-                    'grasas_objetivo_g' => $user->fats_target ?? $profile->grasas_objetivo_g,
-                    'hora_dormir' => $user->sleep_time ?? $profile->hora_dormir,
-                    'hora_levantarse' => $user->wake_time ?? $profile->hora_levantarse,
-                ]);
+            $profileObjetivo = 'mantenimiento';
+            if ($user->target === 'muscle_gain') {
+                $profileObjetivo = 'musculatura';
+            } elseif ($user->target === 'fat_loss') {
+                $profileObjetivo = 'fat_loss';
             }
+
+            $profile->update([
+                'peso_kg' => $user->weight_kg ?? $profile->peso_kg,
+                'altura_cm' => $user->height_cm ?? $profile->altura_cm,
+                'objetivo' => $profileObjetivo,
+                'calorias_objetivo' => $user->daily_calorie_target ?? $profile->calorias_objetivo,
+                'proteina_objetivo_g' => $user->protein_target ?? $profile->proteina_objetivo_g,
+                'grasas_objetivo_g' => $user->fats_target ?? $profile->grasas_objetivo_g,
+                'hora_dormir' => $user->sleep_time ?? $profile->hora_dormir,
+                'hora_levantarse' => $user->wake_time ?? $profile->hora_levantarse,
+            ]);
         });
 
-        // Pluck updated configurations for return
-        $updatedAllergies = $user->allergies()->pluck('name')->toArray();
-        $updatedDisliked = $user->dislikedFoods()
-            ->with('food')
-            ->get()
-            ->map(fn (UserDislikedFood $df) => $df->food ? $df->food->name : '')
-            ->filter()
-            ->values()
-            ->toArray();
+        if ($request->expectsJson()) {
+            $updatedAllergies = $user->allergies()->pluck('name')->toArray();
+            $updatedDisliked = $user->dislikedFoods()
+                ->with('food')
+                ->get()
+                ->map(fn ($df) => $df->food ? $df->food->name : '')
+                ->filter()
+                ->values()
+                ->toArray();
 
-        return response()->json([
-            'message' => 'Configuración de perfil actualizada con éxito',
-            'allergies' => $updatedAllergies,
-            'disliked_foods' => $updatedDisliked,
-            'regular_supplements' => $user->regular_supplements ?? [],
-            'weight_kg' => $user->weight_kg ? (float) $user->weight_kg : null,
-            'height_cm' => $user->height_cm ? (float) $user->height_cm : null,
-            'age' => $user->age ? (int) $user->age : null,
-            'gender' => $user->gender,
-            'target' => $user->target,
-            'daily_calorie_target' => $user->daily_calorie_target ? (int) $user->daily_calorie_target : null,
-            'protein_target' => $user->protein_target ? (int) $user->protein_target : null,
-            'carbs_target' => $user->carbs_target ? (int) $user->carbs_target : null,
-            'fats_target' => $user->fats_target ? (int) $user->fats_target : null,
-            'training_days' => $user->training_days ?? [],
-            'preferred_training_time' => $user->preferred_training_time,
-            'sleep_time' => $user->sleep_time,
-            'wake_time' => $user->wake_time,
-        ]);
+            return response()->json([
+                'message' => 'Configuración de perfil actualizada con éxito',
+                'allergies' => $updatedAllergies,
+                'disliked_foods' => $updatedDisliked,
+                'regular_supplements' => $user->regular_supplements ?? [],
+                'weight_kg' => $user->weight_kg ? (float) $user->weight_kg : null,
+                'height_cm' => $user->height_cm ? (float) $user->height_cm : null,
+                'age' => $user->age ? (int) $user->age : null,
+                'gender' => $user->gender,
+                'target' => $user->target,
+                'daily_calorie_target' => $user->daily_calorie_target ? (int) $user->daily_calorie_target : null,
+                'protein_target' => $user->protein_target ? (int) $user->protein_target : null,
+                'carbs_target' => $user->carbs_target ? (int) $user->carbs_target : null,
+                'fats_target' => $user->fats_target ? (int) $user->fats_target : null,
+                'training_days' => $user->training_days ?? [],
+                'preferred_training_time' => $user->preferred_training_time,
+                'sleep_time' => $user->sleep_time,
+                'wake_time' => $user->wake_time,
+            ]);
+        }
+
+        return redirect()->route('dashboard')->with('success', '¡Perfil deportivo actualizado con éxito! ⚡');
     }
 }

@@ -5,6 +5,7 @@ namespace App\Observers;
 use App\Models\DailyLog;
 use App\Models\Workout;
 use Illuminate\Support\Carbon;
+use Native\Laravel\Facade\Notification;
 
 class WorkoutObserver
 {
@@ -22,6 +23,17 @@ class WorkoutObserver
     public function updated(Workout $workout): void
     {
         $this->recalculate($workout);
+
+        if ($workout->wasChanged('duration_minutes') && $workout->duration_minutes > 0 && ! $workout->skipped) {
+            if (class_exists(Notification::class)) {
+                try {
+                    Notification::title('¡Entrenamiento Completado! 🏋️🔥')
+                        ->message("Registrado: {$workout->duration_minutes} min de entrenamiento. ¡Gran trabajo hoy!")
+                        ->show();
+                } catch (\Throwable $e) {
+                }
+            }
+        }
 
         if ($workout->wasChanged('date')) {
             $oldDate = $workout->getOriginal('date');

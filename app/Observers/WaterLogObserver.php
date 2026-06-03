@@ -5,6 +5,7 @@ namespace App\Observers;
 use App\Models\DailyLog;
 use App\Models\WaterLog;
 use Illuminate\Support\Carbon;
+use Native\Laravel\Facade\Notification;
 
 class WaterLogObserver
 {
@@ -14,6 +15,15 @@ class WaterLogObserver
     public function created(WaterLog $waterLog): void
     {
         $this->recalculate($waterLog);
+
+        if (class_exists(Notification::class)) {
+            try {
+                Notification::title('Hidratación Registrada 💧')
+                    ->message("Has registrado {$waterLog->amount_ml}ml de agua. ¡Buen trabajo manteniéndote hidratado!")
+                    ->show();
+            } catch (\Throwable $e) {
+            }
+        }
     }
 
     /**

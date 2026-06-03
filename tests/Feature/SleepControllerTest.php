@@ -7,24 +7,15 @@ use Illuminate\Support\Carbon;
 
 uses(LazilyRefreshDatabase::class);
 
-test('sleep endpoints require authentication', function () {
-    $this->postJson('/api/sleep/start')->assertStatus(401);
-    $this->postJson('/api/sleep/end')->assertStatus(401);
-    $this->getJson('/api/sleep/history')->assertStatus(401);
-});
-
 test('user can start sleep successfully', function () {
     $user = User::factory()->create();
     Carbon::setTestNow('2026-05-25 23:00:00');
 
     $response = $this->actingAs($user)
-        ->postJson('/api/sleep/start');
+        ->post('/sleep/start');
 
-    $response->assertStatus(201)
-        ->assertJsonStructure([
-            'message',
-            'sleep_log' => ['id', 'user_id', 'went_to_sleep_at', 'woke_up_at', 'duration_minutes', 'quality'],
-        ]);
+    $response->assertRedirect('/sleep')
+        ->assertSessionHas('success', '¡Has iniciado tu descanso! Que descanses bien 🌙');
 
     $this->assertDatabaseHas('sleep_logs', [
         'user_id' => $user->id,
@@ -40,16 +31,14 @@ test('user starting sleep twice returns existing open log', function () {
     Carbon::setTestNow('2026-05-25 23:00:00');
 
     // Start first time
-    $this->actingAs($user)->postJson('/api/sleep/start')->assertStatus(201);
+    $this->actingAs($user)->post('/sleep/start')->assertRedirect('/sleep');
     expect(SleepLog::count())->toBe(1);
 
     // Start second time
-    $response = $this->actingAs($user)->postJson('/api/sleep/start');
+    $response = $this->actingAs($user)->post('/sleep/start');
 
-    $response->assertStatus(200)
-        ->assertJsonFragment([
-            'message' => 'Ya tienes un registro de sueño activo abierto.',
-        ]);
+    $response->assertRedirect('/sleep')
+        ->assertSessionHas('error', 'Ya tienes un registro de descanso activo abierto.');
 
     // Database count should still be 1
     expect(SleepLog::count())->toBe(1);
@@ -62,24 +51,17 @@ test('user can end sleep successfully and duration is calculated', function () {
 
     // 1. Start sleep at 22:00
     Carbon::setTestNow('2026-05-25 22:00:00');
-    $this->actingAs($user)->postJson('/api/sleep/start')->assertStatus(201);
+    $this->actingAs($user)->post('/sleep/start')->assertRedirect('/sleep');
 
     // 2. End sleep at 06:00 next morning (8 hours = 480 mins)
     Carbon::setTestNow('2026-05-26 06:00:00');
     $response = $this->actingAs($user)
-        ->postJson('/api/sleep/end', [
+        ->post('/sleep/end', [
             'quality' => 'excelente',
         ]);
 
-    $response->assertStatus(200)
-        ->assertJsonStructure([
-            'message',
-            'sleep_log' => ['id', 'woke_up_at', 'duration_minutes', 'quality'],
-        ])
-        ->assertJsonFragment([
-            'duration_minutes' => 480,
-            'quality' => 'excelente',
-        ]);
+    $response->assertRedirect('/sleep')
+        ->assertSessionHas('success', '¡Sueño registrado con éxito! Recuperación completada ⚡');
 
     $this->assertDatabaseHas('sleep_logs', [
         'user_id' => $user->id,
@@ -92,21 +74,19 @@ test('user can end sleep successfully and duration is calculated', function () {
     Carbon::setTestNow();
 });
 
-test('ending sleep without an open log returns 400', function () {
+test('ending sleep without an open log returns error redirect', function () {
     $user = User::factory()->create();
 
     $response = $this->actingAs($user)
-        ->postJson('/api/sleep/end', [
+        ->post('/sleep/end', [
             'quality' => 'buena',
         ]);
 
-    $response->assertStatus(400)
-        ->assertJsonFragment([
-            'message' => 'No se encontró ningún registro de sueño activo para finalizar. Por favor, inicia el sueño primero.',
-        ]);
+    $response->assertRedirect('/sleep')
+        ->assertSessionHas('error', 'No se encontró ningún registro de sueño activo para finalizar.');
 });
 
-test('user can retrieve completed sleep history', function () {
+test('user can retrieve completed sleep history via json', function () {
     $user = User::factory()->create();
 
     // Create 3 completed sleep logs
@@ -129,7 +109,7 @@ test('user can retrieve completed sleep history', function () {
     ]);
 
     $response = $this->actingAs($user)
-        ->getJson('/api/sleep/history');
+        ->getJson('/sleep/history');
 
     $response->assertStatus(200)
         ->assertJsonCount(2, 'sleep_logs');

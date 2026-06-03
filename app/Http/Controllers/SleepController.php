@@ -3,68 +3,81 @@
 namespace App\Http\Controllers;
 
 use App\Models\SleepLog;
-use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Validator;
+use Illuminate\View\View;
+use Native\Laravel\Facade\Notification;
 
 class SleepController extends Controller
 {
     /**
+     * Display the sleep dashboard with active logs and history.
+     */
+    public function index(Request $request): View
+    {
+        $user = $request->user();
+
+        // 1. Find active sleep log session
+        $activeSleepLog = $user->sleepLogs()->whereNull('woke_up_at')->first();
+
+        // 2. Fetch completed sleep logs history
+        $logs = $user->sleepLogs()
+            ->whereNotNull('woke_up_at')
+            ->latest('date')
+            ->take(7)
+            ->get();
+
+        return view('sleep.index', compact('activeSleepLog', 'logs'));
+    }
+
+    /**
      * Start a new sleep log session ("Me fui a dormir").
      */
-    public function startSleep(Request $request): JsonResponse
+    public function startSleep(Request $request): RedirectResponse
     {
         $user = $request->user();
 
         // Check if there is already an active incomplete sleep log
         $activeLog = $user->sleepLogs()->whereNull('woke_up_at')->first();
         if ($activeLog) {
-            return response()->json([
-                'message' => 'Ya tienes un registro de sueño activo abierto.',
-                'sleep_log' => $activeLog,
-            ], 200);
+            return redirect()->route('sleep.index')->with('error', 'Ya tienes un registro de descanso activo abierto.');
         }
 
         $now = Carbon::now();
-        $sleepLog = SleepLog::create([
+        SleepLog::create([
             'user_id' => $user->id,
             'date' => $now->toDateString(),
             'went_to_sleep_at' => $now,
         ]);
 
-        $sleepLog->refresh();
+        if (class_exists(Notification::class)) {
+            try {
+                Notification::title('Descanso Iniciado 🌙')
+                    ->message('¡Es hora de reparar esas fibras musculares! Que descanses bien.')
+                    ->show();
+            } catch (\Throwable $e) {
+            }
+        }
 
-        return response()->json([
-            'message' => 'Registro de sueño iniciado con éxito',
-            'sleep_log' => $sleepLog,
-        ], 201);
+        return redirect()->route('sleep.index')->with('success', '¡Has iniciado tu descanso! Que descanses bien 🌙');
     }
 
     /**
      * End an active sleep log session ("Me desperté").
      */
-    public function endSleep(Request $request): JsonResponse
+    public function endSleep(Request $request): RedirectResponse
     {
         $user = $request->user();
 
-        $validator = Validator::make($request->all(), [
+        $request->validate([
             'quality' => ['nullable', 'string', 'in:excelente,buena,regular,mala'],
         ]);
-
-        if ($validator->fails()) {
-            return response()->json([
-                'message' => 'Error de validación',
-                'errors' => $validator->errors(),
-            ], 422);
-        }
 
         // Find the most recent active log
         $activeLog = $user->sleepLogs()->whereNull('woke_up_at')->latest('went_to_sleep_at')->first();
         if (! $activeLog) {
-            return response()->json([
-                'message' => 'No se encontró ningún registro de sueño activo para finalizar. Por favor, inicia el sueño primero.',
-            ], 400);
+            return redirect()->route('sleep.index')->with('error', 'No se encontró ningún registro de sueño activo para finalizar.');
         }
 
         $now = Carbon::now();
@@ -77,16 +90,23 @@ class SleepController extends Controller
             'quality' => $request->input('quality', 'buena'),
         ]);
 
-        return response()->json([
-            'message' => 'Registro de sueño finalizado con éxito',
-            'sleep_log' => $activeLog,
-        ], 200);
+        if (class_exists(Notification::class)) {
+            $hours = round($durationMinutes / 60, 1);
+            try {
+                Notification::title('¡Buen día! ☀️')
+                    ->message("Has registrado {$hours} horas de sueño. Calidad: {$activeLog->quality}. ¡A por el día!")
+                    ->show();
+            } catch (\Throwable $e) {
+            }
+        }
+
+        return redirect()->route('sleep.index')->with('success', '¡Sueño registrado con éxito! Recuperación completada ⚡');
     }
 
     /**
      * Get the latest completed sleep logs.
      */
-    public function history(Request $request): JsonResponse
+    public function history(Request $request)
     {
         $user = $request->user();
 

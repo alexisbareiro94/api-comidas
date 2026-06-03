@@ -2,43 +2,73 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Food;
+use App\Models\FoodAlias;
+use App\Models\FoodRecipe;
+use App\Models\FoodRecipeItem;
+use App\Models\Meal;
 use App\Models\PantryItem;
+use App\Services\NutritionalAssistantService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\View\View;
 
 class PantryController extends Controller
 {
     /**
      * Display a listing of the user's pantry items.
      */
-    public function index(Request $request): JsonResponse
+    public function index(Request $request): JsonResponse|View
     {
-        $items = $request->user()->pantryItems()
+        $user = $request->user();
+        $items = $user->pantryItems()
             ->orderBy('name')
             ->get();
 
-        return response()->json($items);
+        if ($request->expectsJson() || $request->is('api/*')) {
+            return response()->json($items);
+        }
+
+        // Fetch suggested recipes from current stock using NutritionalAssistantService
+        $recipeSuggestions = [];
+        try {
+            $recipeSuggestions = app(NutritionalAssistantService::class)->getPantryRecipes($user);
+            $recipeSuggestions = $recipeSuggestions['recetas'] ?? [];
+        } catch (\Throwable $e) {
+            $recipeSuggestions = [];
+        }
+
+        return view('pantry.index', compact('items', 'recipeSuggestions'));
     }
 
     /**
      * Store a newly created pantry item, or accumulate if it already exists.
      */
-    public function store(Request $request): JsonResponse
+    public function store(Request $request): JsonResponse|RedirectResponse
     {
         $user = $request->user();
 
-        $validator = Validator::make($request->all(), [
+        $rules = [
             'name' => ['required', 'string', 'max:255'],
             'grams' => ['nullable', 'integer', 'min:1'],
             'quantity' => ['nullable', 'numeric', 'min:0.01'],
-        ]);
+        ];
 
-        if ($validator->fails()) {
-            return response()->json([
-                'message' => 'Error de validación',
-                'errors' => $validator->errors(),
-            ], 422);
+        if ($request->expectsJson() || $request->is('api/*')) {
+            $validator = Validator::make($request->all(), $rules);
+            if ($validator->fails()) {
+                return response()->json([
+                    'message' => 'Error de validación',
+                    'errors' => $validator->errors(),
+                ], 422);
+            }
+            $validated = $validator->validated();
+        } else {
+            $validated = $request->validate($rules);
         }
 
         $name = trim(strtolower($request->input('name')));
@@ -60,10 +90,15 @@ class PantryController extends Controller
             }
             $existingItem->save();
 
-            return response()->json([
-                'message' => 'Ingrediente acumulado con éxito en tu alacena',
-                'item' => $existingItem,
-            ], 200);
+            if ($request->expectsJson() || $request->is('api/*')) {
+                return response()->json([
+                    'message' => 'Ingrediente acumulado con éxito en tu alacena',
+                    'item' => $existingItem,
+                ], 200);
+            }
+
+            return redirect()->route('pantry.index')
+                ->with('success', '¡Ingrediente acumulado con éxito! 🥫');
         }
 
         // Create new item
@@ -74,31 +109,42 @@ class PantryController extends Controller
             'quantity' => $quantity,
         ]);
 
-        return response()->json([
-            'message' => 'Ingrediente agregado con éxito a tu alacena',
-            'item' => $item,
-        ], 201);
+        if ($request->expectsJson() || $request->is('api/*')) {
+            return response()->json([
+                'message' => 'Ingrediente agregado con éxito a tu alacena',
+                'item' => $item,
+            ], 201);
+        }
+
+        return redirect()->route('pantry.index')
+            ->with('success', '¡Ingrediente agregado con éxito a tu alacena! 🥬');
     }
 
     /**
      * Update the specified pantry item.
      */
-    public function update(Request $request, int $id): JsonResponse
+    public function update(Request $request, int $id): JsonResponse|RedirectResponse
     {
         $user = $request->user();
         $item = $user->pantryItems()->findOrFail($id);
 
-        $validator = Validator::make($request->all(), [
+        $rules = [
             'name' => ['nullable', 'string', 'max:255'],
             'grams' => ['nullable', 'integer', 'min:0'],
             'quantity' => ['nullable', 'numeric', 'min:0'],
-        ]);
+        ];
 
-        if ($validator->fails()) {
-            return response()->json([
-                'message' => 'Error de validación',
-                'errors' => $validator->errors(),
-            ], 422);
+        if ($request->expectsJson() || $request->is('api/*')) {
+            $validator = Validator::make($request->all(), $rules);
+            if ($validator->fails()) {
+                return response()->json([
+                    'message' => 'Error de validación',
+                    'errors' => $validator->errors(),
+                ], 422);
+            }
+            $validated = $validator->validated();
+        } else {
+            $validated = $request->validate($rules);
         }
 
         $name = $request->has('name') ? trim(strtolower($request->input('name'))) : $item->name;
@@ -109,10 +155,15 @@ class PantryController extends Controller
         if (($grams === null || $grams <= 0) && ($quantity === null || $quantity <= 0)) {
             $item->delete();
 
-            return response()->json([
-                'message' => 'Ingrediente eliminado por quedar sin existencias',
-                'deleted' => true,
-            ]);
+            if ($request->expectsJson() || $request->is('api/*')) {
+                return response()->json([
+                    'message' => 'Ingrediente eliminado por quedar sin existencias',
+                    'deleted' => true,
+                ]);
+            }
+
+            return redirect()->route('pantry.index')
+                ->with('success', 'Ingrediente eliminado por quedar sin existencias.');
         }
 
         $item->update([
@@ -121,34 +172,44 @@ class PantryController extends Controller
             'quantity' => $quantity,
         ]);
 
-        return response()->json([
-            'message' => 'Ingrediente actualizado con éxito',
-            'item' => $item,
-        ]);
+        if ($request->expectsJson() || $request->is('api/*')) {
+            return response()->json([
+                'message' => 'Ingrediente actualizado con éxito',
+                'item' => $item,
+            ]);
+        }
+
+        return redirect()->route('pantry.index')
+            ->with('success', '¡Ingrediente actualizado con éxito! ✏️');
     }
 
     /**
      * Remove the specified pantry item.
      */
-    public function destroy(Request $request, int $id): JsonResponse
+    public function destroy(Request $request, int $id): JsonResponse|RedirectResponse
     {
         $user = $request->user();
         $item = $user->pantryItems()->findOrFail($id);
         $item->delete();
 
-        return response()->json([
-            'message' => 'Ingrediente eliminado de tu alacena con éxito',
-        ]);
+        if ($request->expectsJson() || $request->is('api/*')) {
+            return response()->json([
+                'message' => 'Ingrediente eliminado de tu alacena con éxito',
+            ]);
+        }
+
+        return redirect()->route('pantry.index')
+            ->with('success', 'Ingrediente eliminado de tu alacena con éxito.');
     }
 
     /**
      * Consume a recommended recipe, depleting virtual fridge stock and logging a meal.
      */
-    public function consumeRecipe(Request $request): JsonResponse
+    public function consumeRecipe(Request $request): JsonResponse|RedirectResponse
     {
         $user = $request->user();
 
-        $validator = Validator::make($request->all(), [
+        $rules = [
             'nombre_receta' => ['required', 'string', 'max:255'],
             'ingredientes_alacena_usados' => ['required', 'array', 'min:1'],
             'ingredientes_alacena_usados.*.nombre' => ['required', 'string'],
@@ -159,16 +220,22 @@ class PantryController extends Controller
             'macros_estimados.P' => ['required', 'integer', 'min:0'],
             'macros_estimados.C' => ['required', 'integer', 'min:0'],
             'macros_estimados.G' => ['required', 'integer', 'min:0'],
-        ]);
+        ];
 
-        if ($validator->fails()) {
-            return response()->json([
-                'message' => 'Error de validación',
-                'errors' => $validator->errors(),
-            ], 422);
+        if ($request->expectsJson() || $request->is('api/*')) {
+            $validator = Validator::make($request->all(), $rules);
+            if ($validator->fails()) {
+                return response()->json([
+                    'message' => 'Error de validación',
+                    'errors' => $validator->errors(),
+                ], 422);
+            }
+            $validated = $validator->validated();
+        } else {
+            $validated = $request->validate($rules);
         }
 
-        $meal = \Illuminate\Support\Facades\DB::transaction(function () use ($request, $user) {
+        $meal = DB::transaction(function () use ($request, $user) {
             // 1. Deplete pantry items
             foreach ($request->input('ingredientes_alacena_usados') as $ing) {
                 $name = trim(strtolower($ing['nombre']));
@@ -188,7 +255,7 @@ class PantryController extends Controller
                     }
 
                     // If depleted, delete it
-                    if (($pantryItem->grams === null || $pantryItem->grams <= 0) 
+                    if (($pantryItem->grams === null || $pantryItem->grams <= 0)
                         && ($pantryItem->quantity === null || $pantryItem->quantity <= 0.0)) {
                         $pantryItem->delete();
                     } else {
@@ -199,9 +266,9 @@ class PantryController extends Controller
 
             // 2. Log a new Meal
             $macros = $request->input('macros_estimados');
-            $meal = \App\Models\Meal::create([
+            $meal = Meal::create([
                 'user_id' => $user->id,
-                'description' => 'Consumió receta de alacena: ' . $request->input('nombre_receta'),
+                'description' => 'Consumió receta de alacena: '.$request->input('nombre_receta'),
                 'macros' => [
                     'P' => (int) $macros['P'],
                     'C' => (int) $macros['C'],
@@ -209,26 +276,31 @@ class PantryController extends Controller
                     'kcal' => (int) $macros['kcal'],
                 ],
                 'hunger_level' => 'media',
-                'eaten_at' => \Illuminate\Support\Carbon::now(),
+                'eaten_at' => Carbon::now(),
             ]);
 
             return $meal;
         });
 
-        return response()->json([
-            'message' => '¡Buen provecho! Receta consumida, alacena actualizada y comida registrada.',
-            'meal' => $meal,
-        ], 201);
+        if ($request->expectsJson() || $request->is('api/*')) {
+            return response()->json([
+                'message' => '¡Buen provecho! Receta consumida, alacena actualizada y comida registrada.',
+                'meal' => $meal,
+            ], 201);
+        }
+
+        return redirect()->route('meals.index')
+            ->with('success', '¡Buen provecho! Receta consumida, alacena de alimentos actualizada y comida registrada. 🍽️❤️');
     }
 
     /**
      * Save the recommended recipe as a private compound recipe.
      */
-    public function saveRecipe(Request $request): JsonResponse
+    public function saveRecipe(Request $request): JsonResponse|RedirectResponse
     {
         $user = $request->user();
 
-        $validator = Validator::make($request->all(), [
+        $rules = [
             'nombre_receta' => ['required', 'string', 'max:255'],
             'ingredientes_alacena_usados' => ['required', 'array', 'min:1'],
             'ingredientes_alacena_usados.*.nombre' => ['required', 'string'],
@@ -238,13 +310,19 @@ class PantryController extends Controller
             'ingredientes_alacena_usados.*.macros_estimados.P' => ['required', 'integer', 'min:0'],
             'ingredientes_alacena_usados.*.macros_estimados.C' => ['required', 'integer', 'min:0'],
             'ingredientes_alacena_usados.*.macros_estimados.G' => ['required', 'integer', 'min:0'],
-        ]);
+        ];
 
-        if ($validator->fails()) {
-            return response()->json([
-                'message' => 'Error de validación',
-                'errors' => $validator->errors(),
-            ], 422);
+        if ($request->expectsJson() || $request->is('api/*')) {
+            $validator = Validator::make($request->all(), $rules);
+            if ($validator->fails()) {
+                return response()->json([
+                    'message' => 'Error de validación',
+                    'errors' => $validator->errors(),
+                ], 422);
+            }
+            $validated = $validator->validated();
+        } else {
+            $validated = $request->validate($rules);
         }
 
         $recipeName = trim(strtolower($request->input('nombre_receta')));
@@ -254,13 +332,18 @@ class PantryController extends Controller
             ->exists();
 
         if ($existingRecipe) {
-            return response()->json([
-                'message' => 'Ya tienes una receta guardada con el nombre: ' . $recipeName,
-            ], 400);
+            if ($request->expectsJson() || $request->is('api/*')) {
+                return response()->json([
+                    'message' => 'Ya tienes una receta guardada con el nombre: '.$recipeName,
+                ], 400);
+            }
+
+            return redirect()->route('pantry.index')
+                ->with('error', 'Ya tienes una receta guardada con el nombre: '.$recipeName);
         }
 
-        $recipe = \Illuminate\Support\Facades\DB::transaction(function () use ($request, $user, $recipeName) {
-            $recipe = \App\Models\FoodRecipe::create([
+        $recipe = DB::transaction(function () use ($request, $user, $recipeName) {
+            $recipe = FoodRecipe::create([
                 'user_id' => $user->id,
                 'name' => $recipeName,
             ]);
@@ -279,7 +362,7 @@ class PantryController extends Controller
                     (int) ($ing['cantidad'] ?? ($ing['quantity'] ?? 1))
                 );
 
-                \App\Models\FoodRecipeItem::create([
+                FoodRecipeItem::create([
                     'recipe_id' => $recipe->id,
                     'food_id' => $food->id,
                     'grams' => $grams,
@@ -289,25 +372,30 @@ class PantryController extends Controller
             return $recipe;
         });
 
-        return response()->json([
-            'message' => 'Receta guardada con éxito en tus recetas compuestas',
-            'recipe' => $recipe->load('items.food'),
-        ], 201);
+        if ($request->expectsJson() || $request->is('api/*')) {
+            return response()->json([
+                'message' => 'Receta guardada con éxito en tus recetas compuestas',
+                'recipe' => $recipe->load('items.food'),
+            ], 201);
+        }
+
+        return redirect()->route('pantry.index')
+            ->with('success', 'Receta guardada con éxito en tus recetas compuestas.');
     }
 
     /**
      * Resolve name to an existing Food record, or create a new one dynamically.
      */
-    protected function resolveFood(string $name, int $protein, int $carbs, int $fat, int $kcal, int $grams, int $quantity = 1): \App\Models\Food
+    protected function resolveFood(string $name, int $protein, int $carbs, int $fat, int $kcal, int $grams, int $quantity = 1): Food
     {
         $normalizedName = trim($name);
 
-        $food = \App\Models\Food::whereRaw('LOWER(name) = ?', [strtolower($normalizedName)])->first();
+        $food = Food::whereRaw('LOWER(name) = ?', [strtolower($normalizedName)])->first();
         if ($food) {
             return $food;
         }
 
-        $alias = \App\Models\FoodAlias::whereRaw('LOWER(alias) = ?', [strtolower($normalizedName)])->first();
+        $alias = FoodAlias::whereRaw('LOWER(alias) = ?', [strtolower($normalizedName)])->first();
         if ($alias && $alias->food) {
             return $alias->food;
         }
@@ -319,7 +407,7 @@ class PantryController extends Controller
             $unitGrams = 100;
         }
 
-        return \App\Models\Food::create([
+        return Food::create([
             'name' => $normalizedName,
             'calories' => (int) round($kcal * $gramsFactor),
             'protein' => (float) round($protein * $gramsFactor, 2),

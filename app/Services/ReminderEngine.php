@@ -168,6 +168,85 @@ class ReminderEngine
             }
         }
 
+        // --- RULE 4: Hydration Inactivity (3+ hours since last water log during waking hours) ---
+        $consumedWater = $log ? (int) $log->water_ml : 0;
+        $targetWater = 3000; // Meta: 3000 ml
+        $minutesSinceLastWater = null;
+
+        $lastWater = $user->waterLogs()
+            ->whereDate('date', $todayDateString)
+            ->latest('logged_at')
+            ->first();
+
+        if ($lastWater) {
+            $minutesSinceLastWater = abs((int) $now->diffInMinutes($lastWater->logged_at));
+        } else {
+            // No water logged today yet. Check time since wake_time.
+            $wakeTime = $user->wake_time ?? '07:00';
+            [$wakeHour, $wakeMin] = explode(':', $wakeTime);
+            $wakeDateTime = $now->copy()->setTime((int) $wakeHour, (int) $wakeMin, 0);
+            if ($now->greaterThan($wakeDateTime)) {
+                $minutesSinceLastWater = abs((int) $now->diffInMinutes($wakeDateTime));
+            }
+        }
+
+        if ($minutesSinceLastWater !== null && $minutesSinceLastWater >= 180 && $consumedWater < $targetWater) {
+            // Check spam limit: No hydration inactivity reminder in the last 4 hours
+            $recentHydrationReminder = Reminder::where('user_id', $user->id)
+                ->where('type', 'hydration_inactivity')
+                ->where('triggered_at', '>=', $now->copy()->subHours(4))
+                ->exists();
+
+            if (! $recentHydrationReminder) {
+                $triggered[] = $this->triggerReminder(
+                    $user,
+                    'hydration_inactivity',
+                    "Han pasado {$minutesSinceLastWater} minutos desde tu último registro de agua hoy.",
+                    $now,
+                    $workoutToday,
+                    $consumedCalorias,
+                    $consumedProtein,
+                    $consumedCarbs
+                );
+            }
+        }
+
+        // --- RULE 5: Sleep Reminder (within 30 minutes before sleep_time, if no active/completed sleep log today) ---
+        $sleepTime = $user->sleep_time ?? '23:00';
+        [$sleepHour, $sleepMin] = explode(':', $sleepTime);
+        $sleepDateTime = $now->copy()->setTime((int) $sleepHour, (int) $sleepMin, 0);
+        $sleepWindowStart = $sleepDateTime->copy()->subMinutes(30);
+
+        $inSleepWindow = $now->greaterThanOrEqualTo($sleepWindowStart) && $now->lessThanOrEqualTo($sleepDateTime);
+
+        if ($inSleepWindow) {
+            // Check if they already have an active or completed sleep log today
+            $hasSleepLog = $user->sleepLogs()
+                ->whereDate('date', $todayDateString)
+                ->exists();
+
+            if (! $hasSleepLog) {
+                // Check spam limit: No sleep reminder today
+                $recentSleepReminder = Reminder::where('user_id', $user->id)
+                    ->where('type', 'sleep_reminder')
+                    ->whereDate('triggered_at', $todayDateString)
+                    ->exists();
+
+                if (! $recentSleepReminder) {
+                    $triggered[] = $this->triggerReminder(
+                        $user,
+                        'sleep_reminder',
+                        "Se aproxima tu hora programada para dormir a las {$sleepTime}.",
+                        $now,
+                        $workoutToday,
+                        $consumedCalorias,
+                        $consumedProtein,
+                        $consumedCarbs
+                    );
+                }
+            }
+        }
+
         return $triggered;
     }
 
@@ -231,6 +310,8 @@ PROMPT;
                 'meal_inactivity' => '¡Llevas 5 horas sin comer! Tu cuerpo necesita nutrientes para tu meta de '.strtolower($objetivo).'. Considera un snack rápido.',
                 'low_protein' => "Entrenaste hoy pero solo has consumido {$protein}g de proteína de tu meta de ".($user->protein_target ?? 150).'g. ¡Consume una fuente proteica ahora!',
                 'low_carbs' => "Es tarde y solo has consumido {$carbs}g de carbohidratos de tu meta de ".($user->carbs_target ?? 200).'g. ¡Necesitas recargar glucógeno!',
+                'hydration_inactivity' => '¡Llevas más de 3 horas sin tomar agua! Mantente hidratado para rendir al máximo en tu día y tus entrenamientos. 💧',
+                'sleep_reminder' => 'Se acerca tu hora de dormir. Prepárate para descansar y optimizar tu recuperación muscular. 🌙',
                 default => 'Recuerda mantener el ritmo y registrar tus metas de hoy para no perder consistencia.',
             };
         }

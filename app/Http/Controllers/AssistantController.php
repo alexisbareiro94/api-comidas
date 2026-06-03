@@ -4,9 +4,11 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\AssistantRequest;
 use App\Services\NutritionalAssistantService;
+use App\Services\NutritionContextBuilder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\View\View;
 
 class AssistantController extends Controller
 {
@@ -14,6 +16,14 @@ class AssistantController extends Controller
      * Create a new controller instance.
      */
     public function __construct(protected NutritionalAssistantService $service) {}
+
+    /**
+     * Render the AI Conversational Assistant View.
+     */
+    public function chat(Request $request): View
+    {
+        return view('assistant.chat');
+    }
 
     /**
      * Handle the nutritional and performance recommendation request.
@@ -26,6 +36,7 @@ class AssistantController extends Controller
 
         if ($request->input('debug') || $request->query('debug') || $request->header('X-Debug') === 'true') {
             $debugData = $this->service->getRecommendationDebug($user, $question, $hunger);
+
             return response()->json($debugData);
         }
 
@@ -46,6 +57,7 @@ class AssistantController extends Controller
 
         if ($request->input('debug') || $request->query('debug') || $request->header('X-Debug') === 'true') {
             $debugData = $this->service->getRecommendationDebug($user, $question, $hunger);
+
             return response()->json($debugData);
         }
 
@@ -86,8 +98,8 @@ class AssistantController extends Controller
     public function fatigueStatus(Request $request): JsonResponse
     {
         $user = $request->user();
-        
-        $contextBuilder = app(\App\Services\NutritionContextBuilder::class);
+
+        $contextBuilder = app(NutritionContextBuilder::class);
         $status = $contextBuilder->buildSleepStatus($user);
 
         return response()->json(['sleep_status' => $status]);

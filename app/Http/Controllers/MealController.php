@@ -2,13 +2,16 @@
 
 namespace App\Http\Controllers;
 
-use App\Http\Requests\MealMacrosRequest;
 use App\Http\Requests\MealStoreRequest;
+use App\Models\Food;
 use App\Models\Meal;
+use App\Models\MealItem;
 use App\Services\MealParserService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\View\View;
 
 class MealController extends Controller
 {
@@ -20,13 +23,78 @@ class MealController extends Controller
     /**
      * Display a listing of all meals.
      */
-    public function index(Request $request): JsonResponse
+    public function index(Request $request): JsonResponse|View
     {
-        $meals = $request->user()->meals()->with('items.food')->latest()->get();
+        $user = $request->user();
+        $meals = $user->meals()->with('items.food')->latest()->get();
 
-        return response()->json([
-            'meals' => $meals,
-        ]);
+        if ($request->expectsJson() || $request->is('api/*')) {
+            return response()->json([
+                'meals' => $meals,
+            ]);
+        }
+
+        // Daily targets
+        $targets = [
+            'calories' => (int) ($user->daily_calorie_target ?? 2000),
+            'protein' => (int) ($user->protein_target ?? 150),
+            'carbs' => (int) ($user->carbs_target ?? 250),
+            'fat' => (int) ($user->fats_target ?? 70),
+        ];
+
+        // Eaten today
+        $todayMeals = $user->meals()
+            ->whereDate('eaten_at', Carbon::today()->toDateString())
+            ->get();
+
+        $totals = [
+            'calories' => 0,
+            'protein' => 0,
+            'carbs' => 0,
+            'fat' => 0,
+        ];
+
+        foreach ($todayMeals as $meal) {
+            $mMacros = $meal->macros;
+            $totals['calories'] += (int) ($mMacros['kcal'] ?? 0);
+            $totals['protein'] += (int) ($mMacros['P'] ?? 0);
+            $totals['carbs'] += (int) ($mMacros['C'] ?? 0);
+            $totals['fat'] += (int) ($mMacros['G'] ?? 0);
+        }
+
+        return view('meals.index', compact('meals', 'totals', 'targets'));
+    }
+
+    /**
+     * Show the meal creation and AI parsing view.
+     */
+    public function create(Request $request): View
+    {
+        $user = $request->user();
+        $recipes = $user->recipes()->get();
+
+        $parsedMeal = null;
+        $rawDescription = $request->input('raw_description');
+
+        if ($request->filled('raw_description') && $request->input('preview') == 1) {
+            $request->validate([
+                'raw_description' => ['required', 'string', 'min:3'],
+            ]);
+
+            try {
+                $parsedMeal = $this->service->parseMealOnly($user, $rawDescription);
+            } catch (\Throwable $e) {
+                // Return fallback error or dummy preview
+                $parsedMeal = [
+                    'description' => $rawDescription,
+                    'total_macros' => ['protein' => 0, 'carbs' => 0, 'fat' => 0, 'kcal' => 0],
+                    'items' => [],
+                    'error' => 'No se pudo parsear el texto mediante IA. Por favor intenta de nuevo.',
+                ];
+            }
+        }
+
+        return view('meals.create', compact('recipes', 'parsedMeal', 'rawDescription'));
     }
 
     /**
@@ -218,7 +286,7 @@ class MealController extends Controller
     /**
      * Store and parse a raw meal description or log manual recipe / items.
      */
-    public function store(MealStoreRequest $request): JsonResponse
+    public function store(MealStoreRequest $request)
     {
         $user = $request->user();
         $hungerLevel = $request->input('hunger_level', 'media');
@@ -230,12 +298,12 @@ class MealController extends Controller
             $meal = $this->service->parseAndSaveMeal($user, $rawDescription, $hungerLevel, $eatenAt);
         } elseif ($request->filled('recipe_id')) {
             $recipe = $user->recipes()->with('items.food')->findOrFail($request->input('recipe_id'));
-            
+
             $scaleFactor = (float) $request->input('recipe_quantity', 1.0);
 
-            $meal = \Illuminate\Support\Facades\DB::transaction(function () use ($recipe, $user, $hungerLevel, $eatenAtCarbon, $scaleFactor, $request) {
-                $description = $request->input('description', 'Comió receta: ' . $recipe->name);
-                
+            $meal = DB::transaction(function () use ($recipe, $user, $hungerLevel, $eatenAtCarbon, $scaleFactor, $request) {
+                $description = $request->input('description', 'Comió receta: '.$recipe->name);
+
                 $meal = Meal::create([
                     'user_id' => $user->id,
                     'description' => $description,
@@ -258,7 +326,7 @@ class MealController extends Controller
                     $scaledFats = ($food->fats / 100) * $scaledGrams;
                     $scaledKcal = ($food->calories / 100) * $scaledGrams;
 
-                    \App\Models\MealItem::create([
+                    MealItem::create([
                         'meal_id' => $meal->id,
                         'food_id' => $food->id,
                         'grams' => (float) $scaledGrams,
@@ -287,9 +355,9 @@ class MealController extends Controller
             });
         } else {
             // Manual items logging
-            $meal = \Illuminate\Support\Facades\DB::transaction(function () use ($request, $user, $hungerLevel, $eatenAtCarbon) {
+            $meal = DB::transaction(function () use ($request, $user, $hungerLevel, $eatenAtCarbon) {
                 $description = $request->input('description', 'Comida registrada manualmente');
-                
+
                 $meal = Meal::create([
                     'user_id' => $user->id,
                     'description' => $description,
@@ -306,13 +374,13 @@ class MealController extends Controller
                 foreach ($request->input('items') as $item) {
                     $grams = (float) $item['grams'];
 
-                    if (!empty($item['food_id'])) {
-                        $food = \App\Models\Food::findOrFail($item['food_id']);
+                    if (! empty($item['food_id'])) {
+                        $food = Food::findOrFail($item['food_id']);
                         $scaledProtein = ($food->protein / 100) * $grams;
                         $scaledCarbs = ($food->carbs / 100) * $grams;
                         $scaledFats = ($food->fats / 100) * $grams;
                         $scaledKcal = ($food->calories / 100) * $grams;
-                        
+
                         $foodId = $food->id;
                     } else {
                         // Custom manual food
@@ -338,7 +406,7 @@ class MealController extends Controller
                         $scaledKcal = $kcal;
                     }
 
-                    \App\Models\MealItem::create([
+                    MealItem::create([
                         'meal_id' => $meal->id,
                         'food_id' => $foodId,
                         'grams' => $grams,
@@ -370,9 +438,14 @@ class MealController extends Controller
         // Load items relation to return complete parsed meal structure
         $meal->load('items.food');
 
-        return response()->json([
-            'message' => 'Meal logged successfully.',
-            'meal' => $meal,
-        ], 201);
+        if ($request->expectsJson() || $request->is('api/*')) {
+            return response()->json([
+                'message' => 'Meal logged successfully.',
+                'meal' => $meal,
+            ], 201);
+        }
+
+        return redirect()->route('meals.index')
+            ->with('success', '¡Comida registrada con éxito! 🍽️✨');
     }
 }

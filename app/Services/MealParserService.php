@@ -382,4 +382,111 @@ PROMPT;
             ],
         ];
     }
+
+    /**
+     * Parse raw meal description using LLM without persisting.
+     */
+    public function parseMealOnly(User $user, string $rawDescription): array
+    {
+        // 1. Gather all foods and aliases for database matching reference
+        $foodsContext = Food::all()->map(function (Food $food) {
+            return [
+                'name' => $food->name,
+                'protein_100g' => (float) $food->protein,
+                'carbs_100g' => (float) $food->carbs,
+                'fats_100g' => (float) $food->fats,
+                'calories_100g' => (int) $food->calories,
+                'default_grams' => (int) $food->default_grams,
+                'aliases' => $food->aliases->pluck('alias')->toArray(),
+            ];
+        })->toArray();
+
+        // 1b. Gather all recipes (food maps) belonging to the user
+        $recipesContext = FoodRecipe::where('user_id', $user->id)
+            ->with('items.food')
+            ->get()
+            ->map(function ($recipe) {
+                return [
+                    'name' => $recipe->name,
+                    'is_composite_recipe' => true,
+                    'ingredients' => $recipe->items->map(function ($item) {
+                        return [
+                            'name' => $item->food->name,
+                            'grams' => (float) $item->grams,
+                        ];
+                    })->toArray(),
+                ];
+            })->toArray();
+
+        // 2. Build the system/parsing prompt
+        $prompt = $this->buildPrompt($rawDescription, $foodsContext, $recipesContext);
+
+        // 3. Define the strict JSON schema
+        $schema = [
+            'type' => 'OBJECT',
+            'properties' => [
+                'description' => [
+                    'type' => 'STRING',
+                    'description' => 'The original description of the meal.',
+                ],
+                'total_macros' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'protein' => ['type' => 'INTEGER'],
+                        'carbs' => ['type' => 'INTEGER'],
+                        'fat' => ['type' => 'INTEGER'],
+                        'kcal' => ['type' => 'INTEGER'],
+                    ],
+                    'required' => ['protein', 'carbs', 'fat', 'kcal'],
+                ],
+                'items' => [
+                    'type' => 'ARRAY',
+                    'items' => [
+                        'type' => 'OBJECT',
+                        'properties' => [
+                            'name' => [
+                                'type' => 'STRING',
+                                'description' => 'The standard name of the food ingredient.',
+                            ],
+                            'quantity' => [
+                                'type' => 'INTEGER',
+                                'description' => 'Number of units described.',
+                            ],
+                            'grams' => [
+                                'type' => 'INTEGER',
+                                'description' => 'Estimated total weight in grams.',
+                            ],
+                            'protein' => [
+                                'type' => 'INTEGER',
+                                'description' => 'Total protein in grams.',
+                            ],
+                            'carbs' => [
+                                'type' => 'INTEGER',
+                                'description' => 'Total carbs in grams.',
+                            ],
+                            'fat' => [
+                                'type' => 'INTEGER',
+                                'description' => 'Total fat in grams.',
+                            ],
+                            'kcal' => [
+                                'type' => 'INTEGER',
+                                'description' => 'Total calories in kcal.',
+                            ],
+                        ],
+                        'required' => ['name', 'quantity', 'grams', 'protein', 'carbs', 'fat', 'kcal'],
+                    ],
+                ],
+            ],
+            'required' => ['description', 'total_macros', 'items'],
+        ];
+
+        // 4. Call the LLM
+        $parsedData = $this->llm->json($prompt, $schema);
+
+        if (empty($parsedData)) {
+            $parsedData = $this->getMockResponse($prompt);
+        }
+
+        return $parsedData;
+    }
 }
